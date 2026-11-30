@@ -16,7 +16,7 @@
 
 *AI 生成的项目展示图，实际界面以运行版本为准。[图片说明](docs/images/README.md)*
 
-实际界面截图：[控制面板](docs/images/gateway-control-panel.jpg)、[暗色模式与 Tailscale 设备](docs/images/gateway-control-panel-dark.jpg)、[代理配置](docs/images/gateway-clash-editor.jpg)、[账户与安全](docs/images/gateway-password-login.jpg)、[手机主屏](docs/images/gateway-home-mobile.jpg)、[手机尺寸控制面板](docs/images/gateway-control-panel-mobile.jpg)、[操作提示](docs/images/gateway-global-toast-desktop.jpg)。
+实际界面截图：[控制面板](docs/images/gateway-control-panel.jpg)、[暗色模式与 Tailscale 设备](docs/images/gateway-control-panel-dark.jpg)、[代理配置](docs/images/gateway-clash-editor.jpg)、[选择出口](docs/images/gateway-exit-picker.jpg)、[账户与安全](docs/images/gateway-password-login.jpg)、[手机主屏](docs/images/gateway-home-mobile.jpg)、[手机尺寸控制面板](docs/images/gateway-control-panel-mobile.jpg)、[操作提示](docs/images/gateway-global-toast-desktop.jpg)。
 
 ## 功能
 
@@ -34,7 +34,8 @@
 - 网关默认使用密码登录，可信私网可在“账户与安全”中关闭，关闭后网页终端同样无需密码；工作站提供 HTTPS noVNC 网页桌面，支持双向文字剪贴板。
 - 网关统一管理代理配置、DNS、子网访问、组件升级与备份恢复。
 - 工作站默认直接接入局域网，可主动连接 Mac 的 Orca 配对服务，网关继续负责公网代理。需要限制工作站主动访问其他内网设备时，可用 **niu.sh → 7** 保留 Mac 的 Orca 端口或其他指定设备端口，再显式启用[可选隔离](docs/workstation-egress.md#显式启用隔离)。
-- 在代理配置的“设备出口”里，把软件或来源 IP 绑定到具体 HTTP、HTTPS 或 SOCKS5 出口，HTTP 和 HTTPS 出口固定经过订阅里的中转节点；也可以在“分组规则”里新建分组（例如 Google、YouTube），为一组域名指定出口。该节点连接失败或不支持 UDP 时，命中的流量被拒绝。手动选用的其他节点和独立规则按其自身策略执行。详见[工作站网络策略](docs/workstation-egress.md)。
+- 在代理配置的“分组规则”里，为每组网站选择出口：自动选择、某个机场节点，或先经过机场节点的中转出口（固定 IP 的 HTTP、HTTPS 或 SOCKS5 代理）。列表与 Clash 面板一致，只换出口时立即切换，不重载配置。域名可以手动添加，也可以从规则集链接自动获取；Pinterest、YouTube 等常用分组一键添加。
+- “设备出口”把单个 IP、IP 段或网段绑定到指定的中转出口，优先于所有分组和规则；HTTP 和 HTTPS 出口固定先经过机场节点。出口连接失败或不支持 UDP 时，命中的流量被拒绝。手动选用的其他节点和独立规则按其自身策略执行。详见[工作站网络策略](docs/workstation-egress.md)。
 - 配置、HOME 和账号身份全部保存在各自容器内部。公开镜像包含程序和默认模板，个人订阅、身份和业务数据由用户自行配置。
 
 ## 快速开始
