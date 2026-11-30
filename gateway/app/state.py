@@ -146,7 +146,7 @@ def initialize():
           'external-controller':'127.0.0.1:9090','secret':secrets.token_urlsafe(32),'external-ui':str(ROOT/'components/current/panel'),
           'dns':{'enable':True,'listen':os.environ.get('GATEWAY_CORE_DNS_LISTEN','0.0.0.0:53'),'enhanced-mode':'fake-ip','fake-ip-range':'198.18.0.1/16','nameserver':[os.environ.get('GATEWAY_LAN_ROUTER','1.1.1.1')],'proxy-server-nameserver':[os.environ.get('GATEWAY_LAN_ROUTER','1.1.1.1')]},
           'tun':{'enable':os.environ.get('GATEWAY_MODE','true')=='true','device':'Mihomo','stack':'gvisor','auto-route':True,'strict-route':True,'auto-detect-interface':True,'dns-hijack':['any:53','tcp://any:53'],'route-exclude-address':['192.168.0.0/16','10.0.0.0/8','172.16.0.0/12']},
-          'proxy-providers':{},'proxies':[],'proxy-groups':[{'name':routing.PROXY,'type':'select'}],
+          'proxy-providers':{},'proxies':[],'proxy-groups':[{'name':routing.AI,'type':'select'}],
           'sub-rules':{},'rules':['MATCH,DIRECT']}
         routing.restrict_ai_pool(c, c['proxy-providers'])
     consolidate_proxy_ports(c)

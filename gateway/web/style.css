@@ -866,7 +866,8 @@ a.status-card-detail:hover { text-decoration: underline; }
 .pane-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .pane-note { padding: 0 4px; color: var(--secondary); font-size: 12px; line-height: 1.6; }
 .pane-note .text-button { min-height: 22px; padding: 1px 4px; font-size: 12px; }
-#proxy-page > .callout { margin: 0; }
+#proxy-page > .callout, #group-domains > .callout { margin: 0; }
+#group-domains { display: flex; flex-direction: column; gap: 14px; }
 .list-card { overflow: hidden; }
 .list-row.is-link { cursor: default; }
 .list-row.is-link:hover { background: var(--hover); }
@@ -880,6 +881,18 @@ a.status-card-detail:hover { text-decoration: underline; }
 .route-chip span { overflow: hidden; text-overflow: ellipsis; }
 .route-chip .glyph { width: 12px; height: 12px; stroke-width: 2.2; }
 .route-chip[data-kind=exit] { background: var(--green-soft); color: var(--green); }
+/* Pop-up button that opens the exit picker. */
+.exit-button { flex: none; justify-content: flex-start; min-width: 116px; max-width: 46%; min-height: 30px; padding: 4px 28px 4px 10px; border-radius: var(--r-control); background: var(--button) var(--select-arrow) no-repeat right 9px center / 10px 14px; }
+.exit-button:not(:disabled):hover { background: color-mix(in srgb, var(--button) 88%, var(--label) 7%) var(--select-arrow) no-repeat right 9px center / 10px 14px; }
+.exit-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.exit-button::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.exit-button[data-kind=exit]::before { background: var(--green); }
+.exit-button[data-kind=direct]::before { background: var(--tertiary); }
+.exit-button[data-kind=reject]::before { background: var(--red); }
+.row-emoji { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--fill); font-size: 17px; line-height: 1; }
+.row-copy > span.row-link { color: var(--tertiary); font-size: 11px; }
+.preset-list { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+.preset-list > button { gap: 5px; padding: 4px 12px 4px 10px; font-weight: 400; }
 .route-chip[data-kind=direct] { background: var(--fill); color: var(--secondary); }
 .route-chip[data-kind=reject] { background: var(--red-soft); color: var(--red); }
 .rule-order { display: grid; flex: none; place-items: center; min-width: 28px; height: 22px; padding: 0 6px; border-radius: 6px; background: var(--fill); color: var(--secondary); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -911,7 +924,22 @@ a.status-card-detail:hover { text-decoration: underline; }
 #proxy-entry-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; padding: 12px 22px 8px; }
 #proxy-entry-fields > .wide { grid-column: 1 / -1; }
 #proxy-entry-fields .check { min-height: 30px; }
-#proxy-entry-fields textarea { min-height: 96px; resize: vertical; font-family: var(--mono); font-size: 12.5px; }
+#proxy-entry-fields textarea { min-height: 56px; resize: vertical; font-family: var(--mono); font-size: 12.5px; }
+/* Exit picker: one searchable list of radio rows, grouped like the Clash panel. */
+.choice-box { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.choice-box .search-field { flex: none; }
+.choice-list { max-height: min(400px, 46dvh); overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: 32px; border-radius: var(--r-group); background: var(--group); box-shadow: var(--shadow-group); }
+.choice-title { position: sticky; z-index: 1; top: 0; padding: 7px 14px 5px; background: var(--group); color: var(--secondary); font-size: 11.5px; font-weight: 600; }
+.choice-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 14px; }
+.choice-row:not([hidden]) ~ .choice-row::before { content: ''; position: absolute; top: 0; right: 0; left: 40px; height: .5px; background: var(--separator); }
+.choice-row:hover { background: var(--hover); }
+.choice-row:has(input:checked) { background: var(--accent-soft); }
+.choice-row:has(input:disabled) { opacity: .55; }
+.choice-copy { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.choice-copy > strong { font-size: 13px; font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }
+.choice-copy > span { color: var(--secondary); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.choice-delay { flex: none; color: var(--secondary); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.choice-empty { padding: 22px 14px; color: var(--secondary); font-size: 12px; text-align: center; }
 .field-note { padding: 9px 12px; border-radius: 10px; background: var(--fill); color: var(--secondary); font-size: 12px; line-height: 1.55; }
 
 @container proxy-shell (max-width: 720px) {
@@ -932,11 +960,11 @@ a.status-card-detail:hover { text-decoration: underline; }
   .list-row { flex-wrap: wrap; row-gap: 6px; padding-inline: 14px; }
   .list-row > .row-copy { order: 1; flex: 1 1 0; }
   .list-row > :is(.switch, .row-actions, .row-open) { order: 2; }
-  .list-row:has(> :is(.route-chip, .status-pill, .row-meta, select))::after { content: ''; order: 3; flex-basis: 100%; }
-  .list-row > :is(.route-chip, .status-pill, .row-meta, select) { order: 4; }
-  .list-row:has(> .row-symbol, > .rule-order) > .row-copy + :is(.route-chip, .status-pill, .row-meta, select) { margin-inline-start: 40px; }
+  .list-row:has(> :is(.route-chip, .exit-button, .status-pill, .row-meta, select))::after { content: ''; order: 3; flex-basis: 100%; }
+  .list-row > :is(.route-chip, .exit-button, .status-pill, .row-meta, select) { order: 4; }
+  .list-row:has(> .row-symbol, > .row-emoji, > .rule-order) > .row-copy + :is(.route-chip, .exit-button, .status-pill, .row-meta, select) { margin-inline-start: 40px; }
   .list-row > .row-actions { opacity: 1; }
-  .list-row > select { max-width: calc(100% - 40px); }
+  .list-row > :is(select, .exit-button) { max-width: calc(100% - 40px); }
   .route-chip { max-width: 70%; }
   #proxy-entry-fields { grid-template-columns: minmax(0, 1fr); }
 }

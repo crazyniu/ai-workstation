@@ -9,7 +9,9 @@ import updates
 import web_release
 import favicon
 import lan_transfer
+import clash_live
 import proxy_editor
+import rule_sets
 MAX_BODY=36*1024*1024
 JOBS={}
 FAILURES={}
@@ -367,7 +369,8 @@ class Handler(legacy.Handler):
                 cards=legacy.read_cards();value={'cards':cards,'desktop':desktop_settings(cards)}
             self.reply(200,value);return
         if path=='/api/proxy/config':
-            content=CONFIG.read_bytes();self.reply(200,{'filename':'config.yaml','content':content.decode(),'revision':legacy.revision(content),'selector':proxy_editor.live_pool(yaml.safe_load(content) or {})});return
+            content=CONFIG.read_bytes();self.reply(200,{'filename':'config.yaml','content':content.decode(),'revision':legacy.revision(content)});return
+        if path=='/api/proxy/live':self.reply(200,clash_live.snapshot());return
         if path=='/api/status':
             r=command(updates.SUPERVISOR+['status'],check=False)
             self.reply(200,{'services':r.stdout,'configured':read(DASH/'proxy-state.json',{}).get('configured',False),'domain':settings()['domain'],'address':lan_ip()});return
@@ -421,6 +424,8 @@ class Handler(legacy.Handler):
             self.apply_config();return
         if path=='/api/proxy/draft':
             self.reply(200,proxy_editor.draft(self.body(4*1024*1024)));return
+        if path=='/api/proxy/rule-set':
+            self.reply(200,rule_sets.refresh(str(self.body(8192).get('name',''))));return
         data=self.body(8192) if path in ('/api/password','/api/auth/settings') else self.body()
         if path in ('/api/password','/api/auth/settings'):
             if path=='/api/password':password=validate_password(data.get('password',''))

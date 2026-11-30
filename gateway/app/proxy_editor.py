@@ -3,11 +3,12 @@ import hashlib
 import ipaddress
 import re
 from copy import deepcopy
-import json
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import yaml
+import clash_live
 import legacy
+import rule_sets
 import state
 import routing_groups as routing
 import group_domains
@@ -16,6 +17,7 @@ from workstation_dns import PRIVATE_RULES
 
 EDITABLE_TYPES = ('http', 'socks5')
 BUILTINS = {'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL'}
+BUILTIN_EXITS = ('DIRECT', 'REJECT', 'REJECT-DROP')
 DIRECT_SOURCE = re.compile(r'SRC-IP-CIDR,\s*([^,]+),\s*([^,]+)(?:,\s*no-resolve)?', re.I)
 SUB_SOURCE = re.compile(r'SUB-RULE,\s*\(SRC-IP-CIDR,\s*([^,)]+)\),\s*([^,]+)', re.I)
 
@@ -96,17 +98,19 @@ def policy_names(config):
             if isinstance(entry, dict) and isinstance(entry.get('name'), str)]
 
 
-def live_pool(config):
-    names = {g.get('name') for g in config.get('proxy-groups') or [] if isinstance(g, dict)}
-    name = next((n for n in (routing.PROXY, 'Proxy', 'PROXY', '🤖 AI', 'AI') if n in names), None)
-    if not name:
-        return {}
-    try:
-        info = json.loads(legacy.controller_request('/proxies/' + quote(name, safe='')))
-        return {'all': [routing.ALIASES.get(n, n) if n in names else n for n in info.get('all', [])],
-                'now': routing.ALIASES.get(info['now'], info['now']) if info.get('now') in names else info.get('now', '')}
-    except (OSError, ValueError):
-        return {}
+def ahead_of_bindings(config):
+    """Rules that match a bound device's traffic before its own exit does."""
+    rules = config.get('rules') or []
+    bound = {index for row in binding_blocks(config) for index in range(row['id'], row['end'])}
+    return [index for index in range(max(bound, default=0))
+            if index not in bound and not re.search(r'(?:^|\()\s*SRC-', rules[index].upper())]
+
+
+def lift_bindings(config, edit):
+    """Device exits come before every other rule, in their present order."""
+    rules, ahead = config.get('rules') or [], ahead_of_bindings(config)
+    end = max((row['end'] for row in binding_blocks(config)), default=0)
+    config['rules'] = [rules[i] for i in range(end) if i not in ahead] + [rules[i] for i in ahead] + rules[end:]
 
 
 def model(config):
@@ -124,6 +128,8 @@ def model(config):
         raise ValueError('规则和规则集条目需要使用文本列表')
     nodes = [n for n in config.get('proxies') or [] if isinstance(n, dict) and n.get('name')]
     groups = [g for g in config.get('proxy-groups') or [] if isinstance(g, dict) and g.get('name')]
+    installed = state.config()
+    changed = routing.changed_exits(config, installed)
     own_host = state.settings()['domain']
     fixed = {key: True for key in legacy.GATEWAY_KEYS}
     fixed.update({k: list(fields) for k, fields in legacy.NETWORK_OWNED.items()}, hosts=[own_host])
@@ -145,24 +151,24 @@ def model(config):
         'deviceExits': routing.exits(config), 'defaultPolicy': routing.default_policy(config),
         'disabledGroups': config.get(routing.DISABLED, []),
         'targets': policy_names(config),
-        'groups': [group_summary(config, group) for group in groups],
+        'groups': [{**group_summary(config, group, installed), 'changed': group['name'] in changed} for group in groups],
+        'bindingsAhead': len(ahead_of_bindings(config)),
         'relayReady': any(isinstance(entry, dict) and entry.get('type') == 'http'
                           for entry in (config.get('proxy-providers') or {}).values()),
         'options': options, 'fixed': fixed,
     }
 
 
-def group_summary(config, group):
+def group_summary(config, group, installed):
     name, members = group['name'], group.get('proxies') or []
     counts = {'domains': 0, 'ruleSets': 0, 'otherRules': 0}
     for rule in config.get('rules') or []:
         if rule_target(rule) == name:
             kind = rule.split(',', 1)[0].strip().upper()
             counts['domains' if kind in DOMAIN_TYPES else 'ruleSets' if kind == 'RULE-SET' else 'otherRules'] += 1
-    selected = group.get('default-selected')
-    route = selected if name == routing.PROXY and selected in members else members[0] if members else ''
     return {'name': name, 'members': members, 'use': group.get('use') or [], 'type': group.get('type', ''),
-            'exit': route, **counts}
+            'exit': routing.chosen_exit(group) if group.get('type') == 'select' else '',
+            'sets': rule_sets.of_group(config, name, installed), **counts}
 
 
 def edit_provider(config, edit):
@@ -220,15 +226,38 @@ def rename_policy(config, old, new):
                     mapping[key] = new
 
 
+def make_room(config, name, selections):
+    """Move a policy someone created under a name the gateway now uses itself."""
+    number = 2
+    while f'{name} {number}' in policy_names(config):
+        number += 1
+    moved = f'{name} {number}'
+    entry = next(e for section in ('proxy-groups', 'proxies') for e in config.get(section) or [] if e.get('name') == name)
+    rename_policy(config, name, moved)
+    entry['name'] = moved
+    if name in selections and entry.get('type') == 'select':
+        entry['default-selected'] = selections[name]
+    for group, target in selections.items():
+        if target == name:
+            selections[group] = moved
+
+
 def migrate_groups(config, selections=None):
     """Rename legacy managed groups and pin unambiguous group-wide bindings."""
+    selections = dict(selections or {})
+    names = policy_names(config)
+    if routing.FORMER_AI in names and routing.AI in names:
+        make_room(config, routing.AI, selections)
     groups = {g['name']: g for g in config.get('proxy-groups', [])}
-    selections = selections or {}
-    old_ai_bindings = any(n in groups for n in ('AI', '🤖 AI'))
+    selections = {name: routing.ALIASES.get(target, target) if target in groups else target
+                  for name, target in selections.items()}
+    old_ai_bindings = 'AI' in groups and routing.AI not in policy_names(config)
     for old, new in routing.ALIASES.items():
         if old not in groups:
             continue
         if new in policy_names(config):
+            if new == routing.AI:  # Imported beside an AI group, it is an ordinary group.
+                continue
             raise ValueError(f'无法将 {old} 改名为 {new}：名称已被使用')
         group = groups.pop(old)
         group['name'] = new
@@ -237,12 +266,33 @@ def migrate_groups(config, selections=None):
         if selections.get(old):
             group['default-selected'] = selections[old]
     exits = routing.exits(config)
-    current = selections.get('🤖 AI') or selections.get('AI')
+    current = selections.get('AI')
     selected = current if current in exits else (exits[0] if len(exits) == 1 else None)
     if old_ai_bindings and selected:
         for row in reversed(list(bindings(config))):
-            if row['target'] == routing.PROXY:
+            if row['target'] == routing.AI:
                 edit_binding(config, dict(id=row['id'], ip=row['ip'], target=selected))
+
+
+def running_exits(config, names):
+    """Current exits of installed selectors the draft has not given another one.
+
+    Mihomo remembers a selection by group name, so a renamed group needs it saved.
+    """
+    installed = {g['name']: g for g in state.config().get('proxy-groups') or [] if isinstance(g, dict) and g.get('name')}
+    groups = [g for g in config.get('proxy-groups') or []
+              if g.get('name') in names and g.get('type') == 'select' and g['name'] in installed
+              and g.get('default-selected') == installed[g['name']].get('default-selected')]
+    live, known, result = clash_live.groups() if groups else {}, policy_names(config), {}
+    for group in groups:
+        target = (live.get(group['name']) or {}).get('now')
+        if target and target not in known and target in policy_names(state.config()):
+            target = routing.ALIASES.get(target)  # Renamed by this draft as well.
+        # Subscription nodes are not listed in the profile; any other exit has to be a member still.
+        listed = target in (group.get('proxies') or []) or group.get('include-all') or group.get('include-all-proxies')
+        if target and (listed or target not in known):
+            result[group['name']] = target
+    return result
 
 
 def edit_exit_note(config, edit):
@@ -293,7 +343,7 @@ def remove_exit(config, name):
         members = group.get('proxies') or []
         if name not in members:
             continue
-        if group['name'] != routing.PROXY and members[0] == name:
+        if group['name'] != routing.AI and routing.chosen_exit(group) == name:
             raise ValueError(f'分组「{group["name"]}」的出口是它，请先为分组换一个出口')
         group['proxies'] = [member for member in members if member != name]
         if group.get('default-selected') == name:
@@ -339,7 +389,7 @@ def edit_exit(config, edit):
         # HTTP and HTTPS exits saved from the editor always use the relay.
         if key == 'dialer-proxy' and protocol == 'http':
             if value not in ('', routing.RELAY):
-                raise ValueError('HTTP 出口必须经过中转，前置代理只能是「' + routing.RELAY + '」')
+                raise ValueError('HTTP 出口必须先经过机场节点，前置代理只能是「' + routing.RELAY + '」')
             value = routing.RELAY
         if value:
             node[key] = value
@@ -349,11 +399,11 @@ def edit_exit(config, edit):
         node['tls'] = bool(edit.get('tls'))
     if edit.get('deviceExit'):
         groups = config.setdefault('proxy-groups', [])
-        pool = next((g for g in groups if g['name'] == routing.PROXY), None)
+        pool = next((g for g in groups if g['name'] == routing.AI), None)
         if pool is None:
-            if routing.PROXY in policy_names(config):
-                raise ValueError('Proxy 已被节点占用')
-            pool = {'name': routing.PROXY, 'type': 'select', 'proxies': []}
+            if routing.AI in policy_names(config):
+                raise ValueError('AI 分组的名称已被节点占用')
+            pool = {'name': routing.AI, 'type': 'select', 'proxies': []}
             groups.append(pool)
         members = pool.setdefault('proxies', [])
         if name not in members:
@@ -388,16 +438,50 @@ def domain_operand(text, kind):
     return value
 
 
-def group_insert_position(config, group):
+def by_address(config, rule):
+    """Whether a rule matches addresses rather than sites."""
+    kind, operand, *_ = [field.strip() for field in rule.split(',')] + ['']
+    if kind.upper() == 'RULE-SET':
+        return ((config.get('rule-providers') or {}).get(operand) or {}).get('behavior') == 'ipcidr'
+    return kind.upper() in ADDRESS_RULES
+
+
+def looks_up(config, rule):
+    """Whether a rule needs the addresses of public sites, so that it can decide on a site itself."""
+    kind, operand, *flags = [field.strip() for field in rule.split(',')] + ['']
+    if not by_address(config, rule) or 'no-resolve' in flags:
+        return False
+    if kind.upper() in ('GEOIP', 'RULE-SET'):
+        return not re.match(r'(?:geoip[-_])?(?:private|lan)', operand.lower())
+    try:
+        network = ipaddress.ip_network(operand, strict=False)
+    except ValueError:
+        return True
+    return network.is_global and not network.is_multicast
+
+
+def covers(rule, domains):
+    """Whether a domain rule decides on one of these domains."""
+    kind, operand, *_ = [field.strip().lower() for field in rule.split(',')] + ['']
+    if kind == 'domain-suffix':
+        return any(('.' + domain).endswith('.' + operand.lstrip('+.')) for domain in domains)
+    return kind == 'domain' and operand in domains or kind == 'domain-keyword' and any(operand in domain for domain in domains)
+
+
+def group_insert_position(config, group, before=(), domains=(), general=False):
+    """Rules for a group's sites follow its others, but come before any rule that would decide on them first."""
     rules = config.get('rules') or []
-    own = [index for index, rule in enumerate(rules) if rule_target(rule) == group]
+    start = max((row['end'] for row in binding_blocks(config)), default=0)
+
+    def decides(rule):
+        name, file = rule_sets.source(config, rule)
+        return (name in before or file in before or not general and rule_sets.is_general(file)
+                or rule_target(rule) != group and covers(rule, domains))
+    limit = next((index for index in range(start, len(rules)) if decides(rules[index])), len(rules))
+    own = [index for index in range(start, limit) if rule_target(rules[index]) == group and not by_address(config, rules[index])]
     if own:
         return own[-1] + 1
-    start = max((row['end'] for row in binding_blocks(config)), default=0)
-    for index in range(start, len(rules)):
-        if rules[index].split(',', 1)[0].strip().upper() in ADDRESS_RULES:
-            return index
-    return len(rules)
+    return next((index for index in range(start, limit) if looks_up(config, rules[index])), limit)
 
 
 def add_domains(config, group, texts, kind='DOMAIN-SUFFIX'):
@@ -418,7 +502,7 @@ def add_domains(config, group, texts, kind='DOMAIN-SUFFIX'):
         if rule_target(rule) == group and len(fields) > 2:
             existing.add((fields[0].strip().upper(), fields[1].strip().lower()))
     added = [f'{kind},{value},{group}' for value in dict.fromkeys(values) if (kind, value.lower()) not in existing]
-    position = group_insert_position(config, group)
+    position = group_insert_position(config, group, domains=values if kind in ('DOMAIN', 'DOMAIN-SUFFIX') else ())
     rules[position:position] = added
     return len(added)
 
@@ -430,13 +514,13 @@ def remove_group(config, name):
     group = next((g for g in groups if g.get('name') == name), None)
     if group is None:
         raise ValueError('分组已变化，请重新打开')
-    users = [g['name'] for g in groups if g is not group and (g.get('proxies') or [None])[0] == name]
+    users = [g['name'] for g in groups if g is not group and routing.chosen_exit(g) == name]
     if users:
         raise ValueError('这些分组的出口是它，请先修改：' + '、'.join(users))
     users = transport_users(config, name)
     if users:
         raise ValueError('以下配置通过该分组连接，请先修改：' + '、'.join(users))
-    rule_sets = set()
+    used = set()
     for rules in rule_lists(config):
         kept = []
         for rule in rules:
@@ -447,7 +531,7 @@ def remove_group(config, name):
             if kind == 'MATCH':
                 raise ValueError('兜底规则使用了该分组，请先修改兜底出口')
             if kind == 'RULE-SET':
-                rule_sets.add(rule.split(',')[1].strip())
+                used.add(rule.split(',')[1].strip())
         rules[:] = kept
     for other in groups:
         if name in (other.get('proxies') or []):
@@ -465,10 +549,8 @@ def remove_group(config, name):
             config.pop(routing.DOMAIN_EXCLUSIONS)
     # Drop rule sets that only this group used; shared sets stay in place.
     providers = config.get('rule-providers') or {}
-    for provider in rule_sets:
-        if provider in providers and not any(
-                rule.split(',', 1)[0].strip().upper() == 'RULE-SET' and rule.split(',')[1].strip() == provider
-                for rules in rule_lists(config) for rule in rules):
+    for provider in used:
+        if provider in providers and not rule_sets.in_use(config, provider):
             del providers[provider]
     if routing.policy_in_use(config, name):
         raise ValueError('配置中仍有引用该分组的项目，请在 YAML 中检查后再删除')
@@ -482,13 +564,17 @@ def edit_group(config, edit):
     name, original = edit['name'].strip(), edit.get('original')
     if not name or ',' in name or (name != original and name in set(policy_names(config)) | BUILTINS):
         raise ValueError('请输入唯一的策略组名称')
+    if name in routing.ALIASES:
+        raise ValueError(f'「{name}」是网关内置分组以前的名称，请换一个名称')
     group = next((g for g in groups if g.get('name') == original), None) if original else {}
     if original in routing.REQUIRED and name != original:
         raise ValueError('固定策略组必须保留原名')
     if group is None:
         raise ValueError('策略组已变化，请重新打开')
-    members, providers = edit['proxies'], edit['use']
-    if original == routing.PROXY:
+    # A rename alone keeps the type and members.
+    members = edit['proxies'] if 'proxies' in edit else group.get('proxies') or []
+    providers = edit['use'] if 'use' in edit else group.get('use') or []
+    if original == routing.AI:
         removed = set(routing.exits(config)) - set(members)
         if any(r['target'] in removed for r in bindings(config)):
             raise ValueError('请先为使用该出口的设备更换绑定')
@@ -496,15 +582,102 @@ def edit_group(config, edit):
     if name in members or (original and original in members):
         raise ValueError('策略组不能包含自身')
     if original and name != original:
+        running = running_exits(config, [original])
         rename_policy(config, original, name)
+        if running:
+            group['default-selected'] = running[original]
     if not original:
-        groups.append(group)
-    group.update(name=name, type=edit['type'])
+        # The group of unmatched traffic stays last, as its rule does.
+        last = routing.default_policy(config)
+        groups.insert(next((i for i, g in enumerate(groups) if g['name'] == last and last not in routing.REQUIRED), len(groups)), group)
+    elif members[:1] != (group.get('proxies') or [])[:1]:
+        # A request that puts another member first makes it the exit.
+        group.pop('default-selected', None)
+    group.update(name=name, type=edit.get('type') or group.get('type', 'select'))
     for key, items in [('proxies', members), ('use', providers)]:
         if items:
             group[key] = items
         else:
             group.pop(key, None)
+
+
+def reachable(config, start):
+    """A group and everything it can select through its members."""
+    groups = {g['name']: g for g in config['proxy-groups']}
+    nodes = [n['name'] for n in config.get('proxies') or [] if n.get('name')]
+    found, pending = set(), [start]
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        found.add(name)
+        group = groups.get(name) or {}
+        pending += group.get('proxies') or []
+        if group.get('include-all') or group.get('include-all-proxies'):
+            pending += nodes
+    return found
+
+
+def require_relay(config, node):
+    """A group reaches a relay exit through a subscription node, never directly."""
+    if node.get('dialer-proxy') not in (None, '', 'DIRECT'):
+        return
+    if node['type'] != 'http' or routing.RELAY not in policy_names(config):
+        raise ValueError(f'中转出口「{node["name"]}」没有经过机场节点，请先在「中转出口」中把它的前置代理设为机场节点')
+    node['dialer-proxy'] = routing.RELAY
+
+
+def add_auto_group(config):
+    if not config.get('proxy-providers'):
+        raise ValueError('自动选择需要机场节点，请先添加订阅地址')
+    config['proxy-groups'].append({'name': routing.AUTO, 'type': 'url-test', 'use': list(config['proxy-providers']),
+                                   'url': 'https://www.gstatic.com/generate_204', 'interval': 300, 'tolerance': 50})
+
+
+def edit_group_exit(config, edit):
+    """Choose a group's exit: an automatic group, a relay exit, a subscription node or another policy."""
+    name, target = edit['group'], edit['target'].strip()
+    group = next((g for g in config.get('proxy-groups') or [] if g.get('name') == name), None)
+    if group is None or not target:
+        raise ValueError('分组已变化，请重新打开')
+    if group.get('type') != 'select':
+        raise ValueError('这个分组由 Clash 自动选择出口，不能手动指定')
+    node = next((n for n in config.get('proxies') or [] if n.get('name') == target), None)
+    relay_exit = bool(node) and node.get('type') in EDITABLE_TYPES
+    if name == routing.RELAY and (relay_exit or target in BUILTIN_EXITS):
+        raise ValueError('中转出口先经过的只能是机场节点')
+    if relay_exit:
+        require_relay(config, node)
+    if group is routing.pool(config):
+        routing.set_default(config, target)
+        return
+    if target == routing.AUTO and target not in policy_names(config):
+        add_auto_group(config)
+    groups = {g['name']: g for g in config['proxy-groups']}
+    # Relay exits connect through the relay, so it cannot use a group that holds one.
+    loops = {name} | ({n['name'] for n in config.get('proxies') or [] if n.get('type') in EDITABLE_TYPES}
+                      if name == routing.RELAY else set())
+    if target in groups and loops & reachable(config, target):
+        raise ValueError(f'「{target}」会绕回「{name}」，请选择其他出口')
+    members = list(group.get('proxies') or [])
+    if group.pop('x-gateway-empty-subscription', False) and members == ['REJECT']:
+        members = []
+    if node or target in groups or target in BUILTIN_EXITS:
+        listed = node and (group.get('include-all') or group.get('include-all-proxies'))
+        if target not in members and not listed:
+            members.append(target)
+    elif not any(group.get(key) for key in ('use', 'include-all', 'include-all-providers')):
+        raise ValueError('这个分组没有机场节点，请先添加订阅地址')
+    elif members[:1] == ['DIRECT']:
+        # Mihomo falls back to the first member when a node leaves the subscription.
+        spare = next((n for n in [g['name'] for g in config['proxy-groups'] if g.get('type') in routing.AUTO_TYPES] + [routing.RELAY]
+                      if n in groups and name not in reachable(config, n)), None)
+        members = [spare, *[member for member in members if member != spare]] if spare else members
+    if members:
+        group['proxies'] = members
+    else:
+        group.pop('proxies', None)
+    group['default-selected'] = target
 
 
 def edit_binding(config, edit):
@@ -528,7 +701,7 @@ def edit_binding(config, edit):
         if config.get('mode', 'rule').lower() != 'rule':
             raise ValueError('请先在配置项中将运行模式设为 rule')
         if target not in routing.exits(config):
-            raise ValueError('请选择 Proxy 组内的具体出口')
+            raise ValueError('请选择「中转出口」中的出口')
         if any(row['ip'] == label and row != previous for row in rows):
             raise ValueError('这个网段已有绑定，请编辑原绑定')
         note = str(edit.get('note', old_note)).strip()
@@ -549,7 +722,11 @@ def edit_binding(config, edit):
                 new_rules.append(f'SUB-RULE,(SRC-IP-CIDR,{net}),{key}')
                 if guarded:
                     new_rules.append(f'SRC-IP-CIDR,{net},REJECT')
-            start = previous['id'] if previous else rows[0]['id'] if rows else 0
+            # Device exits take priority over every other rule, and a single
+            # device over a range that contains it.
+            inside = [row['end'] for row in rows if row['first'].version == first.version
+                      and first <= row['first'] and row['last'] <= last]
+            start = previous['id'] if previous else max(inside, default=0)
             stop = previous['end'] if previous else start
             rules[start:stop] = new_rules
     if notes:
@@ -689,7 +866,8 @@ def draft(data):
         raise ValueError('请填写 Clash YAML 配置')
     routing.fill_empty_sections(config)
     original = deepcopy(config)
-    migrate_groups(config)
+    former = set(routing.ALIASES).intersection(policy_names(config))
+    migrate_groups(config, None if data.get('upload') else running_exits(config, former | {routing.AI} if former else ()))
     routing.merge_subscription_nodes(config)
     if data.get('upload'):
         legacy.preserve_gateway_settings(config, state.config())
@@ -707,10 +885,15 @@ def draft(data):
         return {'model': model(config), 'content': yaml.safe_dump(config, allow_unicode=True, sort_keys=False)}
     change = {'provider': edit_provider, 'exit': edit_exit, 'note': edit_exit_note, 'binding': edit_binding,
               'option': edit_option, 'rule': edit_rule, 'subscription-domain': edit_subscribed_domain, 'group': edit_group, 'toggle-group': lambda cfg, e: routing.toggle(cfg, e['name'], e['enabled']),
-              'domains': lambda cfg, e: add_domains(cfg, e['group'], e['domains'], e.get('type') or 'DOMAIN-SUFFIX')}[edit['kind']]
-    change(config, edit)
-    if edit['kind'] in ('group', 'exit'):
+              'group-exit': edit_group_exit, 'bindings-first': lift_bindings,
+              'domains': lambda cfg, e: add_domains(cfg, e['group'], e['domains'], e.get('type') or 'DOMAIN-SUFFIX'),
+              'rule-set': lambda cfg, e: rule_sets.add(cfg, e['group'], e['links'], e.get('behavior') or '',
+                                                       e.get('before') or (), group_insert_position),
+              'rule-set-edit': lambda cfg, e: rule_sets.edit(cfg, e['name'], e),
+              'rule-set-remove': lambda cfg, e: rule_sets.remove(cfg, e['group'], e['name'])}[edit['kind']]
+    note = change(config, edit)
+    if edit['kind'] in ('group', 'exit', 'group-exit'):
         routing.merge_subscription_nodes(config)
     if config != original:
         text = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
-    return {'model': model(config), 'content': text}
+    return {'model': model(config), 'content': text, **({'notice': note} if note and isinstance(note, str) else {})}

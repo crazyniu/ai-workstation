@@ -157,6 +157,20 @@ class AuthTests(DataTest):
         with self.request('/api/auth/login', {'password': 'strong-password-123'}) as response:
             self.assertEqual(response.status, 200)
 
+    def test_running_exits_and_rule_set_updates_require_login(self):
+        for path, data in (('/api/proxy/live', None), ('/api/proxy/rule-set', {'name': 'a'})):
+            with self.request(path, data) as response:
+                self.assertEqual(response.status, 401)
+        with self.request('/api/auth/setup', {'password': 'strong-password-123'}) as response:
+            cookie = response.headers['Set-Cookie'].split(';')[0]
+        with patch.object(legacy, 'controller_request', side_effect=OSError('unavailable')):
+            with self.request('/api/proxy/live', cookie=cookie) as response:
+                self.assertEqual(response.status, 200)
+                self.assertFalse(json.load(response)['available'])
+            with self.request('/api/proxy/rule-set', {'name': 'a'}, cookie=cookie) as response:
+                self.assertEqual(response.status, 400)
+                self.assertIn('还没有应用', json.load(response)['error'])
+
     def test_cross_origin_setup_is_rejected_without_mutation(self):
         with self.request('/api/auth/setup', {'password': 'strong-password-123'}, origin='https://elsewhere.invalid') as response:
             self.assertEqual(response.status, 403)
@@ -1001,15 +1015,13 @@ class ProxyDraftTests(DataTest):
     def test_empty_sections_open_in_editor_and_compile(self):
         exit_node = {'name': 'HK', 'type': 'http', 'server': '192.0.2.10', 'port': 8080}
         for key in ('proxies', 'proxy-groups', 'rules', 'sub-rules', 'proxy-providers', 'rule-providers'):
-            config = {'mode': 'rule', 'proxies': [exit_node], 'proxy-groups': [{'name': routing.PROXY, 'type': 'select'}],
+            config = {'mode': 'rule', 'proxies': [exit_node], 'proxy-groups': [{'name': routing.AI, 'type': 'select'}],
                       'rules': ['MATCH,DIRECT'], key: None}
             with self.subTest(key=key):
                 content, model = self.draft(config)
                 self.assertIsInstance(model['groups'], list)
                 compiled = egress.effective(yaml.safe_load(content))
                 self.assertIsInstance(compiled.get('proxy-groups', []), list)
-                with patch.object(legacy, 'controller_request', side_effect=OSError):
-                    self.assertEqual(proxy_editor.live_pool(config), {})
 
     def test_legacy_provider_selector_is_retired_in_one_pass(self):
         provider = {'type': 'http', 'url': 'https://example.com/sub', 'path': routing.provider_cache('sub1')}
@@ -1035,12 +1047,12 @@ class ProxyEditorEditTests(DataTest):
         return {'mode': 'rule', 'proxy-providers': {'sub': provider},
                 'proxies': [{'name': 'US', 'type': 'http', 'server': '192.0.2.10', 'port': 8080, 'dialer-proxy': routing.RELAY},
                             {'name': 'JP', 'type': 'socks5', 'server': '192.0.2.20', 'port': 1080}],
-                'proxy-groups': [{'name': routing.PROXY, 'type': 'select', 'proxies': ['US', 'JP'], 'default-selected': 'JP'},
-                                 {'name': 'Google', 'type': 'select', 'proxies': [routing.PROXY, 'DIRECT']}],
+                'proxy-groups': [{'name': routing.AI, 'type': 'select', 'proxies': ['US', 'JP'], 'default-selected': 'JP'},
+                                 {'name': 'Google', 'type': 'select', 'proxies': [routing.AI, 'DIRECT']}],
                 'rule-providers': {'google': {'type': 'inline', 'behavior': 'domain', 'payload': ['+.google.com']},
                                    'shared': {'type': 'inline', 'behavior': 'domain', 'payload': ['+.example.org']}},
-                'rules': ['DOMAIN-SUFFIX,openai.com,' + routing.PROXY, 'RULE-SET,google,Google', 'RULE-SET,shared,Google',
-                          'RULE-SET,shared,' + routing.PROXY, 'GEOIP,CN,DIRECT', 'MATCH,DIRECT']}
+                'rules': ['DOMAIN-SUFFIX,openai.com,' + routing.AI, 'RULE-SET,google,Google', 'RULE-SET,shared,Google',
+                          'RULE-SET,shared,' + routing.AI, 'GEOIP,CN,DIRECT', 'MATCH,DIRECT']}
 
     def edit(self, config, **edit):
         content = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
@@ -1060,7 +1072,7 @@ class ProxyEditorEditTests(DataTest):
         config, _ = self.edit(config, kind='exit', original='US', name='US', type='http', server='192.0.2.10',
                               port='8080', tls=True, deviceExit=True, **{'dialer-proxy': ''})
         self.assertEqual(self.node(config, 'US')['dialer-proxy'], routing.RELAY)
-        with self.assertRaisesRegex(ValueError, 'HTTP 出口必须经过中转'):
+        with self.assertRaisesRegex(ValueError, 'HTTP 出口必须先经过机场节点'):
             self.edit(self.base(), kind='exit', original='US', name='US', type='http', server='192.0.2.10',
                       port='8080', deviceExit=True, **{'dialer-proxy': 'JP'})
         # SOCKS5 exits keep the optional choice.
@@ -1120,7 +1132,7 @@ class ProxyEditorEditTests(DataTest):
         with self.assertRaisesRegex(ValueError, '兜底'):
             self.edit(config, kind='group', original='Google', remove=True)
         with self.assertRaisesRegex(ValueError, '内置'):
-            self.edit(self.base(), kind='group', original=routing.PROXY, remove=True)
+            self.edit(self.base(), kind='group', original=routing.AI, remove=True)
         with self.assertRaisesRegex(ValueError, '自身'):
             self.edit(self.base(), kind='group', original='Google', name='Google', type='select',
                       proxies=['Google', 'DIRECT'], use=[])
@@ -1128,7 +1140,7 @@ class ProxyEditorEditTests(DataTest):
             self.edit(self.base(), kind='domains', group='Google', domains='exa(mple).com')
         config, model = self.edit(self.base(), kind='default-exit', target='US')
         self.assertEqual(routing.pool(config)['default-selected'], 'US')
-        self.assertEqual(next(g for g in model['groups'] if g['name'] == routing.PROXY)['exit'], 'US')
+        self.assertEqual(next(g for g in model['groups'] if g['name'] == routing.AI)['exit'], 'US')
 
 
 class StateTests(DataTest):

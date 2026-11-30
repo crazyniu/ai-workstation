@@ -138,7 +138,7 @@ function button(text,handler,className){const el=element('button',text,className
 function glyph(name){const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');svg.setAttribute('class','glyph');svg.setAttribute('aria-hidden','true');use.setAttribute('href','#i-'+name);svg.append(use);return svg;}
 function iconButton(name,label,handler,className=''){const el=button('',handler,('icon-button '+className).trim());el.setAttribute('aria-label',label);el.title=label;el.append(glyph(name));return el;}
 function setTone(el,label,tone='idle'){el.textContent=label;el.dataset.tone=tone;}
-function configDirty(){return savedConfig!==null&&editor.getValue()!==savedConfig;}
+function configDirty(){return savedConfig!==null&&(editor.getValue()!==savedConfig||exitsPending());}
 async function discardChanges(){return !configDirty()||await askConfirm('配置文件尚未应用。离开后将丢弃这些修改，是否继续？','放弃更改',{accept:'放弃',danger:true});}
 function closeSettings(){destroySettings();}
 function destroySettings(){finishSettingsLoading();if(settingsWindow){const w=settingsWindow;settingsWindow=null;releaseGatewayWindow(w);}$('#settings-dialog').close();navigation++;currentPage=null;}

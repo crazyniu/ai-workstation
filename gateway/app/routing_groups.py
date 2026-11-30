@@ -2,19 +2,24 @@
 
 import hashlib
 
-PROXY = '🤖 PROXY'
+AI = '🤖 AI'
+# The AI selector's previous name. Opening a profile in the editor renames it; until
+# that draft is applied, the running profile keeps working under this name.
+FORMER_AI = '🤖 PROXY'
 RELAY = '🔗 PROXY-RELAY'
+AUTO = '⚡ AUTO'
+AUTO_TYPES = ('url-test', 'fallback', 'load-balance')
 NOTES = 'x-gateway-ip-notes'
 DISABLED = 'x-gateway-disabled-groups'
 DOMAIN_EXCLUSIONS = 'x-gateway-domain-exclusions'
 EXIT_NOTE = 'x-gateway-note'
-REQUIRED = (PROXY, RELAY)
+REQUIRED = (AI, FORMER_AI, RELAY)
 SUBSCRIPTION_INFO_FILTER = (
     r'(?i)免费|流量|到期|过期|過期|有效期|套餐|重置|更新订阅|更新訂閱|'
     r'\b(?:expire[sd]?|expiration|traffic[ _-]*(?:left|remaining)|remaining[ _-]*(?:traffic|data))\b'
 )
 ALIASES = {name: RELAY for name in ('AI-RELAY', '🔗 AI-RELAY', 'Proxy-Reply', 'PROXY-RELAY')}
-ALIASES.update({name: PROXY for name in ('AI', '🤖 AI', 'Proxy', 'PROXY')})
+ALIASES.update({name: AI for name in (FORMER_AI, 'AI', 'Proxy', 'PROXY')})
 
 
 SECTIONS = {'proxies': list, 'proxy-groups': list, 'rules': list,
@@ -96,7 +101,7 @@ def merge_subscription_nodes(config, removed=()):
                 and providers[name].get('path') == provider_cache(name) and not policy_in_use(config, name)):
             groups.remove(group)
     if not groups and providers:
-        groups = [{'name': PROXY, 'type': 'select'}]
+        groups = [{'name': AI, 'type': 'select'}]
         config['proxy-groups'] = groups
 
     restrict_ai_pool(config, providers)
@@ -109,9 +114,9 @@ def merge_subscription_nodes(config, removed=()):
         if SUBSCRIPTION_INFO_FILTER not in filters:
             provider['exclude-filter'] = '`'.join([*filters, SUBSCRIPTION_INFO_FILTER])
 
-    sources = list(providers)
+    sources, ai = list(providers), pool(config)
     for group in groups:
-        if group['name'] == PROXY:
+        if group is ai:
             continue
         if group['type'] not in ('select', 'url-test', 'fallback', 'load-balance'):
             if removed and group.get('use'):
@@ -132,16 +137,33 @@ def merge_subscription_nodes(config, removed=()):
 
 
 def pool(config):
-    return next((g for g in (config.get('proxy-groups') or []) if g['name'] == PROXY), {})
+    groups = {g['name']: g for g in config.get('proxy-groups') or []}
+    # A profile from before the rename may hold an unrelated group under the new name.
+    return groups.get(FORMER_AI) or groups.get(AI) or {}
 
 
 def set_default(config, target):
     group = pool(config)
     if group.get('type') != 'select':
-        raise ValueError('AI 默认出口需要 Proxy 手动选择组')
+        raise ValueError('AI 分组需要使用 select（手动选择）类型')
     if target not in group.get('proxies', []):
-        raise ValueError('请选择 Proxy 组内的出口')
+        raise ValueError('请选择 AI 分组内的出口')
     group['default-selected'] = target
+
+
+def chosen_exit(group):
+    """What a selector uses unless another exit was picked in the Clash panel."""
+    members = group.get('proxies') or []
+    return group.get('default-selected') or (members[0] if members else '')
+
+
+def changed_exits(config, installed):
+    """Selectors whose saved exit differs from the installed profile, by group name."""
+    def saved(value):
+        return {g['name']: g.get('default-selected') for g in value.get('proxy-groups') or []
+                if isinstance(g, dict) and g.get('name') and g.get('type') == 'select'}
+    before = saved(installed)
+    return {name: target for name, target in saved(config).items() if target and target != before.get(name)}
 
 
 def exits(config):

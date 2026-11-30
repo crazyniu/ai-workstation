@@ -60,6 +60,8 @@ def entries(name, provider, installed):
     if not path.is_relative_to(legacy.MIHOMO_DIR.resolve()) or path in (legacy.MIHOMO_CONFIG.resolve(), (legacy.MIHOMO_DIR / '.gateway-effective.yaml').resolve()):
         raise ValueError('规则集路径无效')
     stat = path.stat()
+    if stat.st_mtime < 86400:  # Stands in for a file that is still being downloaded.
+        raise ValueError('规则集尚未下载')
     return read_cache(path, stat.st_mtime_ns, stat.st_size, current.get('format', 'yaml'), behavior)
 
 

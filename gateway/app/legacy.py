@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
@@ -24,6 +25,7 @@ MIHOMO_DIR = Path(os.environ.get("DATA_DIR", "/data")) / "mihomo"
 MIHOMO_CONFIG = MIHOMO_DIR / "config.yaml"
 MIHOMO = str(Path(os.environ.get("DATA_DIR", "/data")) / "components/current/mihomo/mihomo")
 MIHOMO_API = "http://127.0.0.1:9090"
+DOWNLOAD_WAIT = 10
 GATEWAY_KEYS = ("port", "socks-port", "redir-port", "mixed-port", "external-controller", "external-ui",
                 "allow-lan", "bind-address", "tproxy-port", "dns", "tun", "routing-mark", "secret", "ipv6")
 NETWORK_OWNED = {"dns": ("enable", "listen"),
@@ -96,6 +98,143 @@ def controller_request(path, method="GET", body=None, timeout=5):
     request = urllib.request.Request(MIHOMO_API + path, data=data, method=method, headers=auth_headers())
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read()
+
+
+def selections(proxies):
+    """Type, members and current choice of every group in a controller listing."""
+    return {name: {"type": info.get("type", ""), "now": info.get("now") or "", "all": info["all"]}
+            for name, info in proxies.items() if isinstance(info, dict) and isinstance(info.get("all"), list)}
+
+
+def live_groups():
+    proxies = json.loads(controller_request("/proxies")).get("proxies")
+    return selections(proxies) if isinstance(proxies, dict) else {}
+
+
+def requested_exits(data, parsed, current):
+    """The exits to select in the running core, and which of them were picked explicitly."""
+    picked = data.get("selections") or {}
+    if not isinstance(picked, dict) or any(not isinstance(target, str) for target in picked.values()):
+        raise ValueError("分组出口无效")
+    selectors = {g.get("name") for g in parsed.get("proxy-groups") or [] if isinstance(g, dict) and g.get("type") == "select"}
+    picked = {name: target for name, target in picked.items() if name in selectors and target}
+    return {**routing.changed_exits(parsed, current), **picked}, set(picked)
+
+
+def select_exit(name, target):
+    controller_request("/proxies/" + quote(name, safe=""), method="PUT", body={"name": target})
+
+
+def select_exits(chosen, picked):
+    """Switch running groups; returns the previous exit of each one switched.
+
+    Mihomo falls back to the first member when a saved exit does not exist, so
+    only an exit picked just now has to be available.
+    """
+    active, previous = live_groups(), {}
+    try:
+        for name, target in chosen.items():
+            group = active.get(name) or {}
+            if target not in group.get("all", []):
+                if name in picked:
+                    raise ValueError(f"分组「{name}」里没有出口「{target}」，请重新选择")
+            elif target != group["now"]:
+                select_exit(name, target)
+                previous[name] = group["now"]
+    except Exception:
+        restore_exits(previous)
+        raise
+    return previous
+
+
+def restore_exits(previous):
+    for name, target in previous.items():
+        try:
+            select_exit(name, target)
+        except OSError:
+            continue
+
+
+def close_connections(groups):
+    """Let new exits apply at once: open connections stay on the exit they started with."""
+    if not groups:
+        return
+    try:
+        for connection in json.loads(controller_request("/connections")).get("connections") or []:
+            if set(groups).intersection(connection.get("chains") or []):
+                controller_request("/connections/" + quote(str(connection["id"]), safe=""), method="DELETE")
+    except (OSError, ValueError, KeyError):
+        return
+
+
+def without_exits(config):
+    """The profile without its saved exits, which the running core can switch without a reload."""
+    return {**config, "proxy-groups": [{k: v for k, v in group.items() if k != "default-selected"}
+                                       if isinstance(group, dict) and group.get("type") == "select" else group
+                                       for group in config.get("proxy-groups") or []]}
+
+
+def live_rule_sets():
+    """Size and last download of every rule set the core runs."""
+    active = json.loads(controller_request("/providers/rules")).get("providers") or {}
+    # Files that stand in for a first download carry the oldest date there is.
+    return {name: {"count": info.get("ruleCount", 0), "updated": info["updatedAt"]}
+            if info.get("updatedAt", "") > "2000" else {"count": 0, "updated": ""} for name, info in active.items()}
+
+
+def new_downloads(parsed, current):
+    """Linked rule sets without a file of their present link."""
+    def source(providers, name):
+        provider = providers.get(name) or {}
+        return provider.get("url"), provider.get("path")
+    providers, previous = parsed.get("rule-providers") or {}, current.get("rule-providers") or {}
+    return [name for name, provider in providers.items() if provider.get("type") == "http"
+            and (source(providers, name) != source(previous, name)
+                 or provider.get("path") and not (MIHOMO_DIR / provider["path"]).is_file())]
+
+
+def first_contents(provider, previous, saved):
+    """What a rule set holds until its first download, or None to let the core wait for it.
+
+    A reload passes no traffic while it downloads a rule set, up to 20 seconds for
+    a link that does not answer. With an outdated file the core starts at once and
+    downloads in the background; it does so only for sets with an update interval.
+    """
+    if type(provider.get("interval")) is not int or provider["interval"] <= 0:
+        return None
+    if saved is not None and all(provider.get(key) == previous.get(key) for key in ("path", "behavior", "format")):
+        return saved
+    if provider.get("format") != "mrs":
+        return b""
+    entry = {"domain": "placeholder.invalid", "ipcidr": "192.0.2.0/32"}.get(provider.get("behavior"))
+    if entry is None:
+        return None
+    with tempfile.TemporaryDirectory() as folder:
+        source, target = Path(folder, "rules.txt"), Path(folder, "rules.mrs")
+        source.write_text(entry + "\n")
+        try:
+            subprocess.run([MIHOMO, "convert-ruleset", provider["behavior"], "text", str(source), str(target)],
+                           capture_output=True, check=True, timeout=20)
+            return target.read_bytes()
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+
+def await_downloads(names):
+    """Give new rule sets a moment to arrive; returns those that have not."""
+    deadline = time.monotonic() + DOWNLOAD_WAIT
+    while names:
+        try:
+            active = live_rule_sets()
+        except (OSError, ValueError):
+            return []
+        names = [name for name in names if not active.get(name, {}).get("updated")]
+        if time.monotonic() >= deadline:
+            break
+        if names:
+            time.sleep(.3)
+    return names
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -179,31 +318,17 @@ def apply_proxy_config(data):
         removed_providers = previous_providers.keys() - (parsed.get('proxy-providers') or {}).keys()
         if parsed != current or refresh_providers:
             routing.merge_subscription_nodes(parsed, removed_providers)
-        pool = routing.pool(parsed)
-        selected = pool.get('default-selected') if pool.get('type') == 'select' else None
-        if selected and not refresh_providers and routing.pool(current):
-            old_pool = routing.pool(current)
-            previous_default = old_pool.pop('default-selected', None)
-            next_default = pool.pop('default-selected')
-            only_selector = parsed == current
-            if previous_default is not None:
-                old_pool['default-selected'] = previous_default
-            pool['default-selected'] = next_default
-            if only_selector:
-                route = '/proxies/' + quote(routing.PROXY, safe='')
-                active = json.loads(controller_request(route))
-                if selected not in active.get('all', []):
-                    raise ValueError('AI 默认出口已不在 Proxy 组内')
-                if selected != active.get('now'):
-                    controller_request(route, method='PUT', body={'name': selected})
-                if previous_default != selected:
-                    try:
-                        state.write_config(parsed)
-                    except OSError:
-                        if active.get('now') != selected:
-                            controller_request(route, method='PUT', body={'name': active['now']})
-                        raise
-                return {'ok': True, 'filename': filename, 'message': 'AI 默认出口已应用。', 'refreshed_providers': []}
+        chosen, picked = requested_exits(data, parsed, current)
+        if chosen and not refresh_providers and without_exits(parsed) == without_exits(current):
+            previous = select_exits(chosen, picked)
+            try:
+                if parsed != current:
+                    state.write_config(parsed)
+            except OSError:
+                restore_exits(previous)
+                raise
+            close_connections(previous)
+            return {"ok": True, "filename": filename, "message": "分组出口已切换。", "refreshed_providers": []}
         if parsed == current and not refresh_providers:
             # Do not restart proxy connections for a repeated save. Check the
             # live controller before reporting that the current config is in use.
@@ -252,7 +377,10 @@ def apply_proxy_config(data):
         if MIHOMO_CONFIG.exists():
             shutil.copy2(MIHOMO_CONFIG, backup)
         changed_resources = {}
-        proxy_cache_paths = set()
+        stale_caches = set()
+        previous_exits = {}
+        new_rule_sets = new_downloads(parsed, current)
+        rule_set_files = {}
         try:
             # A reload can reuse a provider's cache even when its URL changed.
             # Save those files too: explicit refresh below may overwrite them.
@@ -270,7 +398,29 @@ def apply_proxy_config(data):
                     previous.chmod(0o600)
                 changed_resources[destination] = previous
                 if name in refresh_providers:
-                    proxy_cache_paths.add(destination)
+                    stale_caches.add(destination)
+            # Mihomo keeps an existing file for its whole interval, so a rule set with
+            # a new link must not take the file of another one for its own.
+            kept = {(MIHOMO_DIR / provider["path"]).resolve() for name, provider in (parsed.get("rule-providers") or {}).items()
+                    if provider.get("path") and name not in new_rule_sets}
+            for name in new_rule_sets:
+                provider = parsed["rule-providers"][name]
+                destination = (MIHOMO_DIR / provider["path"]).resolve() if provider.get("path") else None
+                if destination is None or destination in kept:
+                    continue
+                previous = saved = None
+                if destination.is_file():
+                    previous = backup_dir / (stamp + "-resources") / destination.relative_to(MIHOMO_DIR.resolve())
+                    previous.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(destination, previous)
+                    previous.chmod(0o600)
+                    saved = destination.read_bytes()
+                changed_resources[destination] = previous
+                content = first_contents(provider, (current.get("rule-providers") or {}).get(name) or {}, saved)
+                if content is None:
+                    stale_caches.add(destination)
+                else:
+                    rule_set_files[destination] = content
             for resource in validation_root.rglob("*"):
                 if not resource.is_file() or resource.suffix.lower() in (".db", ".sqlite"):
                     continue
@@ -290,11 +440,17 @@ def apply_proxy_config(data):
                 os.replace(resource, destination)
             # Do not initialize the new subscription from the old URL's cache.
             # The rollback snapshots above retain the working copy on failure.
-            for destination in proxy_cache_paths:
+            for destination in stale_caches:
                 destination.unlink(missing_ok=True)
+            for destination, content in rule_set_files.items():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(content)
+                os.utime(destination, (0, 0))
             os.replace(temp_path, MIHOMO_CONFIG)
             temp_path = None
-            controller_request("/configs?force=true", method="PUT", body={"path": str(MIHOMO_CONFIG)}, timeout=30)
+            # A reload waits for the first download of rule sets without a file.
+            controller_request("/configs?force=true", method="PUT", body={"path": str(MIHOMO_CONFIG)},
+                               timeout=90 if new_rule_sets else 30)
             refreshed_providers = []
             for name, provider in parsed.get("proxy-providers", {}).items():
                 if name not in refresh_providers:
@@ -309,16 +465,8 @@ def apply_proxy_config(data):
                 except Exception as exc:
                     raise ValueError(f"节点订阅 {name} 刷新失败") from exc
                 refreshed_providers.append({"name": name, "nodes": count})
-            if selected:
-                route = '/proxies/' + quote(routing.PROXY, safe='')
-                if (removed_providers
-                        and selected == routing.pool(current).get('default-selected')
-                        and selected not in pool.get('proxies', [])
-                        and selected not in json.loads(controller_request(route)).get('all', [])):
-                    pool.pop('default-selected')
-                    state.write_config(parsed)
-                else:
-                    controller_request(route, method='PUT', body={'name': selected})
+            if chosen:
+                previous_exits = select_exits(chosen, picked)
         except Exception as exc:
             state.atomic(MIHOMO_CONFIG,old)
             for destination, previous in changed_resources.items():
@@ -327,8 +475,13 @@ def apply_proxy_config(data):
                 else:
                     shutil.copy2(previous, destination)
             controller_request("/configs?force=true", method="PUT", body={"path": str(MIHOMO_CONFIG)}, timeout=30)
+            restore_exits(previous_exits)
             raise ValueError(f"配置应用或节点订阅刷新失败，已恢复导入前配置：{exc}") from exc
+        close_connections(previous_exits)
         message = "配置已应用，变更的节点订阅已刷新。" if refreshed_providers else "配置已应用，沿用现有节点订阅。"
+        missing = await_downloads(new_rule_sets)
+        if missing:
+            message += "以下规则集还没有下载成功，Clash 会自动重试，也可以在分组页手动更新：" + "、".join(missing)
         return {"ok": True, "filename": filename, "message": message,
                 "refreshed_providers": refreshed_providers}
     finally:
