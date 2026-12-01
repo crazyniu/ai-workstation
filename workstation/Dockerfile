@@ -10,8 +10,7 @@ LABEL org.opencontainers.image.title="AI Workstation" \
       org.opencontainers.image.description="Private, reproducible multi-architecture XFCE development workstation" \
       org.opencontainers.image.source="https://github.com/crazyniu/ai-workstation"
 ENV WORKSTATION_COUNTRY=SG WORKSTATION_LANGUAGE=en WORKSTATION_TIMEZONE=Asia/Singapore \
-    TZ=Asia/Singapore LANG=en_SG.UTF-8 LC_ALL=en_SG.UTF-8 LANGUAGE=en_SG:en \
-    CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1 CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1
+    TZ=Asia/Singapore LANG=en_SG.UTF-8 LC_ALL=en_SG.UTF-8 LANGUAGE=en_SG:en
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG TARGETARCH
 RUN case "$TARGETARCH" in amd64|arm64) ;; *) echo 'Codex and Claude upstream Linux binaries require amd64 or arm64.' >&2; exit 1 ;; esac
