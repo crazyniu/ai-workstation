@@ -62,6 +62,17 @@ class McpConfigTests(unittest.TestCase):
             MCP.configure(home)
             self.assertEqual((claude.read_bytes(), codex.read_bytes()), before)
 
+    def test_removes_only_image_generated_chrome_devtools_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            generated = {'command': '/usr/local/bin/workstation-mcp', 'args': ['chrome-devtools']}
+            own = {'command': '/custom/chrome-devtools'}
+            for entry, kept in ((generated, False), (own, True)):
+                (home / '.claude.json').write_text(json.dumps({'mcpServers': {'chrome-devtools': entry}}))
+                MCP.configure(home)
+                servers = json.loads((home / '.claude.json').read_text())['mcpServers']
+                self.assertEqual('chrome-devtools' in servers, kept)
+
 
 if __name__ == '__main__':
     unittest.main()

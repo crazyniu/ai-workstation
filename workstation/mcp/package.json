@@ -7,7 +7,6 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@playwright/mcp": "0.0.85",
-    "@upstash/context7-mcp": "4.7.3",
-    "chrome-devtools-mcp": "1.13.0"
+    "@upstash/context7-mcp": "4.7.3"
   }
 }

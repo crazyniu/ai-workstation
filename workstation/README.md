@@ -4,7 +4,7 @@
 
 此目录是统一仓库中的工作站构建上下文，网关、正式 Compose 和 GHCR 发布由仓库根目录统一管理。完整工作站支持 `linux/amd64` 和 `linux/arm64`，不限定 NAS。Linux 可原生安装；Windows/macOS 使用 Docker Linux 容器。平台差异和安装命令见[平台安装说明](../docs/platforms.md)。可复现的验证步骤及发布记录见 [验证记录](VALIDATION.md)。
 
-包含 Debian Linux、新加坡英文及新加坡时区、XFCE 桌面、Mac 屏幕共享兼容的 VNC、SSH、Chrome、VS Code、Python 3、Node.js、Git、GitHub CLI、Codex CLI、Claude Code CLI、Claude Desktop，以及 Context7、Playwright、Chrome DevTools 和 GitHub 四项 MCP 配置。国家、语言和时区可在初始化时配置。基础镜像固定到官方多架构 index digest，应用版本及公开下载校验值见 [`versions.env`](versions.env)；Debian 系统软件随 APT 仓库更新。
+包含 Debian Linux、新加坡英文及新加坡时区、XFCE 桌面、Mac 屏幕共享兼容的 VNC、SSH、Chrome、VS Code、Python 3、Node.js、Git、GitHub CLI、Codex CLI、Claude Code CLI、Claude Desktop，以及 Context7 和 Playwright 两项 MCP 配置。国家、语言和时区可在初始化时配置。基础镜像固定到官方多架构 index digest，应用版本及公开下载校验值见 [`versions.env`](versions.env)；Debian 系统软件随 APT 仓库更新。
 
 ## 已安装的软件
 
@@ -33,8 +33,6 @@ Chrome、VS Code、AI CLI、Claude Desktop 和 Node.js 的固定版本以 [`vers
 | --- | --- | --- |
 | Context7 | 本地 `@upstash/context7-mcp` `4.4.4` | 查询开发文档与示例 |
 | Playwright | 本地 `@playwright/mcp` `0.0.83` | 使用容器内 Chrome 进行浏览器操作 |
-| Chrome DevTools | 本地 `chrome-devtools-mcp` `1.12.0` | Chrome 调试与浏览器检查 |
-| GitHub | 远程 `https://api.githubcopilot.com/mcp/` | GitHub 操作，需个人授权 |
 
 Node.js MCP 通过 `/usr/local/bin/workstation-mcp` 启动，依赖锁定在 [`mcp/package-lock.json`](mcp/package-lock.json)，其中 MCP SDK 为 `1.32.1`。配置生成方式见 [`scripts/configure-mcp.py`](scripts/configure-mcp.py)。
 
@@ -103,7 +101,7 @@ docker build --pull=false \
 普通应用使用 `dev`，UID/GID 为 `1100`，HOME 为 `/home/dev`。HOME、项目、编辑器配置、CLI 登录和 `/etc/ssh/keys` 均保存在容器内部，默认部署没有业务绑定挂载或数据卷。容器正常重启保留这些内容；更换或重建容器前，先制作私有备份并在目标容器内恢复。首次初始化只拷贝缺失的桌面文件，MCP 配置合并保留已有设置。迁移其他镜像时，应先核对原用户的 UID/GID、HOME 和启动方式，再选择应用状态迁移或完整私有快照恢复。
 
 
-GitHub CLI 在普通用户会话中运行 `gh auth login`，登录文件保存在容器内部的 HOME，正常重启保留；镜像不携带个人令牌。Codex 和 Claude 分别运行 `codex`、`claude` 完成用户自己的登录。GitHub MCP 已配置远程地址，仍需个人授权；其余三项 MCP 可在无模型账号时执行握手测试。
+GitHub CLI 在普通用户会话中运行 `gh auth login`，登录文件保存在容器内部的 HOME，正常重启保留；镜像不携带个人令牌。Codex 和 Claude 分别运行 `codex`、`claude` 完成用户自己的登录。两项 MCP 可在无模型账号时执行握手测试。需要接入其他服务时，由用户自行添加 MCP。
 
 Chrome 使用自身沙箱。启动时须使用 `security/seccomp-chrome.json` 和至少 `512m` 共享内存，参照目录中的独立 `compose.yaml` 示例。桌面会话使用专门限定范围的 bwrap 兼容包装程序。
 

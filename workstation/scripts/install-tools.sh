@@ -79,8 +79,8 @@ if [ "$(id -u)" -eq 0 ]; then
     exit 1
 fi
 case "${1:-}" in
-    context7|playwright|chrome-devtools) command="/opt/workstation/mcp/node_modules/.bin/$1-mcp" ;;
-    *) echo 'Choose context7, playwright, or chrome-devtools.' >&2; exit 2 ;;
+    context7|playwright) command="/opt/workstation/mcp/node_modules/.bin/$1-mcp" ;;
+    *) echo 'Choose context7 or playwright.' >&2; exit 2 ;;
 esac
 shift
 exec /usr/bin/setpriv --no-new-privs "$command" "$@"

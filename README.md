@@ -182,8 +182,7 @@ Linux 局域网部署中，250 和 251 可以运行在同一台或不同的 Dock
 | AI CLI | Codex `0.164.0`、Claude Code `2.1.309` |
 | 开发运行时 | Python 3（Debian 系统包）、Node.js `24.22.1`、npm / npx、GCC |
 | 开发与进程管理 | Git、GitHub CLI、curl、Supervisor；系统 Python 3 用于系统服务 |
-| 本地 MCP | Context7 `4.4.4`、Playwright `0.0.83`、Chrome DevTools `1.12.0` |
-| 远程 MCP | GitHub MCP 连接配置，使用个人账号授权 |
+| 本地 MCP | Context7 `4.4.4`、Playwright `0.0.83` |
 | AI 桌面应用 | Claude Desktop；**niu.sh** 会和系统软件包、桌面应用、运行时、AI CLI 及本地 MCP 一起更新它。 |
 
 工作站容器使用 Debian 提供的 Python 3，补丁版本随系统软件包更新。MCP 配置同时提供给 Codex 和 Claude，浏览器工具使用容器内的 Chrome。详细清单与使用方式见 [工作站说明](workstation/README.md)。

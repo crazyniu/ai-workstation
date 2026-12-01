@@ -14,10 +14,6 @@ const cases = [
     ['browser_navigate', { url: `data:text/html,<html><body>${marker}</body></html>` }],
     ['browser_evaluate', { function: '() => document.body.innerText' }, marker],
   ]],
-  ['chrome-devtools', ['--executablePath', '/usr/bin/google-chrome-stable', '--headless', '--isolated', '--no-usage-statistics', '--no-performance-crux'], [
-    ['new_page', { url: `data:text/html,<html><body>${marker}</body></html>` }],
-    ['evaluate_script', { function: '() => document.body.innerText' }, marker],
-  ]],
 ];
 if (process.argv.includes('--online')) {
   cases[0][2].push(['resolve-library-id', { libraryName: 'React', query: 'React useState documentation' }]);
@@ -34,21 +30,9 @@ try {
       await client.connect(transport);
       const listed = await client.listTools();
       if (!listed.tools.length) throw new Error(`${name}: empty tool list`);
-      let selectedPageId;
       for (const [tool, arguments_, expected] of calls) {
-        const callArguments = { ...arguments_ };
-        if (name === 'chrome-devtools' && tool === 'evaluate_script') {
-          if (!selectedPageId) throw new Error('chrome-devtools/new_page: selected page id missing');
-          callArguments.pageId = selectedPageId;
-        }
-        const result = await client.callTool({ name: tool, arguments: callArguments }, undefined, { timeout: 90000 });
+        const result = await client.callTool({ name: tool, arguments: arguments_ }, undefined, { timeout: 90000 });
         if (result.isError) throw new Error(`${name}/${tool}: ${JSON.stringify(result.content)}`);
-        if (name === 'chrome-devtools' && tool === 'new_page') {
-          const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
-          const match = text.match(/(\d+):[^\n]*\[selected\]/);
-          if (!match) throw new Error('chrome-devtools/new_page: selected page id missing');
-          selectedPageId = Number(match[1]);
-        }
         if (expected && !JSON.stringify(result.content).includes(expected)) throw new Error(`${name}/${tool}: expected marker missing`);
       }
       console.log(`PASS ${name}: ${listed.tools.length} tools; ${calls.length} calls`);
